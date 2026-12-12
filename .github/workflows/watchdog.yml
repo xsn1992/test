@@ -3,13 +3,20 @@ name: Chain Watchdog
 # ─────────────────────────────────────────────────────────────
 # 纯 GitHub 云端的链路看门狗：不读本机文件、不依赖任何外部调度器。
 #
-# 它自己也是自链式运行（每轮结束前 dispatch 下一轮），与主抢机工作流
-# 完全独立。主链若整条断掉或被误停用，由它负责重新启用并拉起。
+# 三重触发：schedule 每 15 分钟 + workflow_dispatch 自链 + 手动。
+# 主链若整条断掉或被误停用，由它负责重新启用并拉起。
 #
-# 检查周期约 15 分钟；主链超过 25 分钟没有新运行就判定为断链。
+# 检查周期约 5~15 分钟；主链超过 25 分钟没有新运行就判定为断链。
 # 检测到「免费实例已就绪」issue 后自我停用，不再空转。
+#
+# 2026-12-12 事故修复：原实现用 sleep 840（14 分钟）长期占用运行并
+# 自链派发，#561 于 12-07 卡在 queued 永久未执行，看门狗停摆 5 天。
+# 现改为：sleep 300（5 分钟，短运行降低卡 queued 概率）+ schedule
+# 双保险（即使自链某轮卡住，cron 也能在 15 分钟内拉起）。
 # ─────────────────────────────────────────────────────────────
 on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
 
 concurrency:
@@ -24,7 +31,7 @@ permissions:
 jobs:
   watch:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
 
     steps:
       - name: Check main chain and revive if needed
@@ -144,8 +151,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # 纯云端自持：等约 14 分钟后派发下一次看门狗检查
-          sleep 840
+          # 纯云端自持：等约 5 分钟后派发下一次看门狗检查
+          # 缩短占用时间，降低单轮卡 queued 导致整链停摆的风险
+          sleep 300
           api="https://api.github.com/repos/$GITHUB_REPOSITORY"
           http=""
           for n in 1 2 3; do
